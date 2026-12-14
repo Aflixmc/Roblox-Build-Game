@@ -4,13 +4,9 @@ A grid placement system for Roblox, made by **Amo1playz**.
 
 Discord: `amo1playz_` · Roblox: `glitch441`
 
-## Files
+## File
 
-| File | What it does |
-| --- | --- |
-| [`src/shared/GridPlacement.luau`](src/shared/GridPlacement.luau) | The whole system: grid math, the client `Placement` class, the server checks and saving |
-| [`src/server/BuildServer.server.luau`](src/server/BuildServer.server.luau) | Starts the server half and keeps the plot signs up to date |
-| [`src/client/BuildClient.client.luau`](src/client/BuildClient.client.luau) | Connects the demo hotbar to `Placement` objects |
+[`src/GridPlacement.luau`](src/GridPlacement.luau) is the whole system in one Script: grid math, the client `Placement` class, the demo hotbar, the server checks and saving.
 
 ## How it works
 
@@ -30,9 +26,10 @@ Discord: `amo1playz_` · Roblox: `glitch441`
 
 ## Place setup
 
-- `ReplicatedStorage.GridPlacement` is the ModuleScript. It makes its own `BuildRequest` RemoteEvent on the server.
-- `ReplicatedStorage.BuildItems` holds one Model per item. Each has an invisible `Hitbox` part as its PrimaryPart that covers the whole item.
-- `Workspace.Plots` holds one Model per plot. Each has a `Base` part as its PrimaryPart, a `Builds` folder and an `OwnerId` number attribute set to `0`.
+- The same Script sits in two places: `ServerScriptService.GridPlacement` with `RunContext` set to Server, and `ReplicatedStorage.GridPlacement` with `RunContext` set to Client. The server copy makes the `BuildRequest` RemoteEvent in ReplicatedStorage.
+- `ReplicatedStorage.BuildItems` holds one anchored Model per item (Crate, Wall, Table). Each model's pivot sits at the centre of its bounding box, and that box is the item's footprint on the grid.
+- `Workspace.Plots` holds the plot Model. It has a `Base` part as its PrimaryPart, a `Builds` folder and an `OwnerId` number attribute set to `0`.
+- `StarterGui.BuildHud` is the hotbar. Each button has a `Mode` attribute (Place, Move or Delete), and item buttons also have an `Item` attribute.
 
 ## Demo
 
