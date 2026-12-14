@@ -1,7 +1,7 @@
 -- Discord: amo1playz_ | Roblox: glitch441
 --!strict
 -- Grid Placement System by Amo1playz
--- one module runs on both sides, so the server re-checks every build with the exact same grid math the client previewed with
+-- the place runs this one script twice, on the server and on each client through the Client run context, so the server re-checks every build with the exact same grid math the client previewed with
 
 --//Services//--
 local DataStoreService = game:GetService("DataStoreService")
@@ -28,9 +28,10 @@ local KEY_PREFIX = "User_"
 local VALID_COLOR = Color3.fromRGB(85, 220, 125)
 local INVALID_COLOR = Color3.fromRGB(235, 75, 75)
 local SELECT_COLOR = Color3.fromRGB(105, 170, 255)
+local IDLE_HINT = "Pick something from the bar to start building"
 
 --//Types//--
-export type Mode = "Place" | "Move" | "Delete"
+type Mode = "Place" | "Move" | "Delete"
 
 type SavedBuild = {
 	item: string,
@@ -78,14 +79,14 @@ local Plots = workspace:WaitForChild("Plots") :: Folder
 local buildRequest: RemoteEvent
 local buildStore: DataStore
 
--- the server makes the remote itself so the place needs no setup, clients just wait for it to replicate
+-- the server makes the remote itself so the place needs no setup, and ReplicatedStorage is a spot both copies of the script can reach
 if RunService:IsServer() then
 	buildRequest = Instance.new("RemoteEvent")
 	buildRequest.Name = "BuildRequest"
-	buildRequest.Parent = script
+	buildRequest.Parent = ReplicatedStorage
 	buildStore = DataStoreService:GetDataStore(STORE_NAME)
 else
-	buildRequest = script:WaitForChild("BuildRequest") :: RemoteEvent
+	buildRequest = ReplicatedStorage:WaitForChild("BuildRequest") :: RemoteEvent
 end
 
 --//Grid Math//--
@@ -168,15 +169,14 @@ local function getTemplate(itemName: unknown): Model?
 		return nil
 	end
 	local template = Items:FindFirstChild(itemName)
-	-- every item uses an invisible Hitbox as its PrimaryPart, and its size is the whole item's footprint
-	if template and template:IsA("Model") and template.PrimaryPart then
-		return template
-	end
-	return nil
+	return if template and template:IsA("Model") then template else nil
 end
 
-local function getHitboxSize(template: Model): Vector3
-	return (template.PrimaryPart :: BasePart).Size
+local function getItemSize(template: Model): Vector3
+	-- the bounding box wraps every part, so using it as the footprint stops any part poking into a neighbouring cell
+	-- each item's pivot sits at the centre of that box, which is why the grid math can treat the pivot as the middle of the footprint
+	local _, size = template:GetBoundingBox()
+	return size
 end
 
 local function getPlot(player: Player): Model?
@@ -205,7 +205,7 @@ end
 local Placement = {}
 Placement.__index = Placement
 
-export type Placement = typeof(setmetatable({} :: PlacementState, Placement))
+type Placement = typeof(setmetatable({} :: PlacementState, Placement))
 
 local placementCount = 0
 
@@ -280,7 +280,7 @@ function Placement._setGhost(self: Placement, itemName: string?): ()
 			end
 		end
 		ghost.Parent = workspace.CurrentCamera
-		self.size = getHitboxSize(template)
+		self.size = getItemSize(template)
 	end
 	self.ghost = ghost
 	self.itemName = itemName
@@ -474,7 +474,7 @@ local function resolveCFrame(player: Player, session: Session, template: Model, 
 		return nil
 	end
 	local base = session.base
-	local size = getHitboxSize(template)
+	local size = getItemSize(template)
 	local relative = base.CFrame:ToObjectSpace(cframe)
 	local step = getRotationStep(relative)
 	-- the client's CFrame run back through the same grid math must come out unchanged, so anything off grid, tilted or between turns fails
@@ -514,7 +514,7 @@ local function loadBuilds(session: Session, saved: { SavedBuild }): ()
 	for _, entry in saved do
 		local template = getTemplate(entry.item)
 		if template then
-			local size = getHitboxSize(template)
+			local size = getItemSize(template)
 			local cframe = getGridCFrame(session.base, size, Vector3.new(entry.x * halfCell, 0, entry.z * halfCell), entry.r)
 			-- saved builds pass the same checks as new ones, so an item that changed size can't load inside another
 			if isInsidePlot(session.base, size, cframe, entry.r) and isAreaClear(session.overlapParams, cframe, size, nil) then
@@ -649,9 +649,75 @@ local function startServer(): ()
 	end)
 end
 
---//Module//--
-return {
-	Placement = Placement,
-	getPlot = getPlot,
-	startServer = startServer,
+--//Client//--
+local HINTS: { [Mode]: string } = {
+	Place = "Click to place   •   R to rotate   •   Q to stop",
+	Move = "Click a build to pick it up, click again to set it down   •   R to rotate   •   Q to stop",
+	Delete = "Click a build to remove it   •   Q to stop",
 }
+
+local function startClient(): ()
+	local player = Players.LocalPlayer
+	local hud = player:WaitForChild("PlayerGui"):WaitForChild("BuildHud")
+	local hint = hud:WaitForChild("Hint") :: TextLabel
+	local active: Placement? = nil
+	local selected: GuiButton? = nil
+
+	local function setSelected(button: GuiButton?): ()
+		-- every button already holds a disabled stroke, so showing the selection is one toggle instead of restyling it
+		if selected then
+			(selected:FindFirstChildOfClass("UIStroke") :: UIStroke).Enabled = false
+		end
+		selected = button
+		if button then
+			(button:FindFirstChildOfClass("UIStroke") :: UIStroke).Enabled = true
+		end
+	end
+
+	local function choose(button: GuiButton?): ()
+		-- only one placement exists at a time, so switching tools always cleans the old one up first
+		local current = active
+		if current then
+			current:Destroy()
+			active = nil
+		end
+		local plot = getPlot(player)
+		-- pressing the selected button again or Q turns building off, and nothing starts until the server hands out a plot
+		if not button or button == selected or not plot then
+			setSelected(nil)
+			hint.Text = IDLE_HINT
+			return
+		end
+		-- each button keeps its mode and item as attributes, so a new item only needs a new button with no code change
+		local mode = button:GetAttribute("Mode") :: Mode
+		local placement = Placement.new(plot, mode, button:GetAttribute("Item") :: string?)
+		placement:Start()
+		active = placement
+		setSelected(button)
+		hint.Text = HINTS[mode]
+	end
+
+	for _, button in hud:WaitForChild("Bar"):GetChildren() do
+		if button:IsA("GuiButton") then
+			button.Activated:Connect(function(): ()
+				choose(button)
+			end)
+		end
+	end
+
+	-- the stop key gets its own context because it has to keep working while no placement exists
+	local context = Instance.new("InputContext")
+	makeAction(context, "StopBuilding", { Enum.KeyCode.Q, Enum.KeyCode.ButtonB }).Pressed:Connect(function(): ()
+		choose(nil)
+	end)
+	context.Parent = script
+	hint.Text = IDLE_HINT
+end
+
+--//Start//--
+-- both copies run this same file, so the side it lands on decides which half starts
+if RunService:IsServer() then
+	startServer()
+else
+	startClient()
+end
